@@ -147,6 +147,7 @@ int main() {
           "bg");
   zwlr_layer_surface_v1_add_listener(zwlr_layer_surface_v1,
                                      &zwlr_layer_shell_v1_listener, 0);
+  zwlr_layer_surface_v1_set_exclusive_zone(zwlr_layer_surface_v1, -1);
   zwlr_layer_surface_v1_set_anchor(zwlr_layer_surface_v1,
                                    ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
                                        ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT |
