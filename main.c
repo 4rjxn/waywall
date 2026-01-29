@@ -1,4 +1,7 @@
 #include "wlr-layer-shell.h"
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -11,6 +14,7 @@
 #include <wayland-client-core.h>
 #include <wayland-client-protocol.h>
 #include <wayland-client.h>
+#include <wayland-egl.h>
 
 int width = 1366, height = 768;
 
@@ -20,6 +24,13 @@ struct wl_compositor *compositor;
 struct wl_surface *sur;
 struct wl_shm *shm;
 struct zwlr_layer_shell_v1 *zwlr_layer_shell_v1;
+
+// egl releated vars
+EGLDisplay egl_display;
+EGLConfig egl_config;
+EGLint new_conf;
+EGLContext egl_context;
+EGLSurface egl_surface;
 
 static void rName(char *buf) {
   buf[0] = '/';
@@ -79,53 +90,24 @@ void registry_global_remove(void *data, struct wl_registry *wl_registry,
                             uint32_t name) {}
 struct wl_registry_listener lisnr = {.global = registry_global,
                                      .global_remove = registry_global_remove};
-static struct wl_buffer *draw_frame() {
-  int stride = width * 4;
-  int size = stride * height;
-
-  int fd = allocate_shm_file(size);
-  if (fd == -1) {
-    return NULL;
-  }
-
-  uint32_t *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-  if (data == MAP_FAILED) {
-    close(fd);
-    return NULL;
-  }
-
-  struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
-  struct wl_buffer *buffer = wl_shm_pool_create_buffer(
-      pool, 0, width, height, stride, WL_SHM_FORMAT_XRGB8888);
-  wl_shm_pool_destroy(pool);
-  close(fd);
-
-  /* Draw checkerboxed background */
-  for (int y = 0; y < height; ++y) {
-    for (int x = 0; x < width; ++x) {
-      data[y * width + x] = 0xFFFFFFFF;
-      // if ((x + y / 8 * 8) % 16 < 8)
-      //   data[y * width + x] = 0xFF666666;
-      // else
-      //   data[y * width + x] = 0xFFEEEEEE;
-    }
-  }
-
-  munmap(data, size);
-  wl_buffer_add_listener(buffer, &wl_buffer_listener, NULL);
-  return buffer;
+void draw_frame() {
+  eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context);
+  glViewport(0, 0, width, height);
+  glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  eglSwapBuffers(egl_display, egl_surface);
+  wl_surface_damage(sur, 0, 0, width, height);
+  wl_surface_commit(sur);
 }
 
 static void zwlr_layer_surface_configure(
     void *data, struct zwlr_layer_surface_v1 *zwlr_layer_surface_v1,
     uint32_t serial, uint32_t w, uint32_t h) {
-  width = w;
-  height = h;
+  // width = w;
+  // height = h;
   zwlr_layer_surface_v1_ack_configure(zwlr_layer_surface_v1, serial);
 
-  struct wl_buffer *buffer = draw_frame();
-  wl_surface_attach(sur, buffer, 0, 0);
-  wl_surface_commit(sur);
+  draw_frame();
 }
 
 struct zwlr_layer_surface_v1_listener zwlr_layer_shell_v1_listener = {
@@ -133,6 +115,7 @@ struct zwlr_layer_surface_v1_listener zwlr_layer_shell_v1_listener = {
 
 int main() {
   display = wl_display_connect(NULL);
+
   if (display == NULL) {
     printf("no display");
   }
@@ -145,15 +128,32 @@ int main() {
       zwlr_layer_shell_v1_get_layer_surface(
           zwlr_layer_shell_v1, sur, 0, ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND,
           "bg");
-  zwlr_layer_surface_v1_add_listener(zwlr_layer_surface_v1,
-                                     &zwlr_layer_shell_v1_listener, 0);
   zwlr_layer_surface_v1_set_exclusive_zone(zwlr_layer_surface_v1, -1);
   zwlr_layer_surface_v1_set_anchor(zwlr_layer_surface_v1,
                                    ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
                                        ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT |
                                        ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
                                        ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+  zwlr_layer_surface_v1_add_listener(zwlr_layer_surface_v1,
+                                     &zwlr_layer_shell_v1_listener, 0);
   wl_surface_commit(sur);
+  wl_display_roundtrip(display);
+  // egl stuff
+  egl_display = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, display, 0);
+  eglInitialize(egl_display, 0, 0);
+  eglBindAPI(EGL_OPENGL_ES_API);
+  EGLint arribs[] = {EGL_SURFACE_TYPE,    EGL_WINDOW_BIT,
+                     EGL_RENDERABLE_TYPE, EGL_OPENGL_ES_BIT,
+                     EGL_RED_SIZE,        8,
+                     EGL_GREEN_SIZE,      8,
+                     EGL_BLUE_SIZE,       8,
+                     EGL_ALPHA_SIZE,      8};
+  eglChooseConfig(egl_display, arribs, &egl_config, 1, &new_conf);
+  EGLint ctx_attri[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+  egl_context =
+      eglCreateContext(egl_display, egl_config, EGL_NO_CONTEXT, ctx_attri);
+  egl_surface = eglCreatePlatformWindowSurface(egl_display, egl_config, sur, 0);
+  draw_frame();
   while (wl_display_dispatch(display)) {
     /* This space deliberately left blank */
   }
