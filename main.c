@@ -2,15 +2,8 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/types.h>
-#include <unistd.h>
 #include <wayland-client-core.h>
 #include <wayland-client-protocol.h>
 #include <wayland-client.h>
@@ -31,44 +24,6 @@ EGLConfig egl_config;
 EGLint new_conf;
 EGLContext egl_context;
 EGLSurface egl_surface;
-
-static void rName(char *buf) {
-  buf[0] = '/';
-  for (int i = 1; i <= 6; i++) {
-    buf[i] = (rand() & 23 + 97);
-  }
-  buf[7] = 0;
-}
-
-static int create_shm_file(void) {
-  int retries = 100;
-  do {
-    char name[8];
-    rName(name);
-    --retries;
-    int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
-    if (fd >= 0) {
-      shm_unlink(name);
-      return fd;
-    }
-  } while (retries > 0 && errno == EEXIST);
-  return -1;
-}
-
-int allocate_shm_file(size_t size) {
-  int fd = create_shm_file();
-  if (fd < 0)
-    return -1;
-  int ret;
-  do {
-    ret = ftruncate(fd, size);
-  } while (ret < 0 && errno == EINTR);
-  if (ret < 0) {
-    close(fd);
-    return -1;
-  }
-  return fd;
-}
 
 void buffer_release(void *data, struct wl_buffer *wl_buffer) {
   wl_buffer_destroy(wl_buffer);
@@ -95,6 +50,7 @@ void draw_frame() {
   glViewport(0, 0, width, height);
   glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT);
+  glFlush();
   eglSwapBuffers(egl_display, egl_surface);
   wl_surface_damage(sur, 0, 0, width, height);
   wl_surface_commit(sur);
@@ -103,8 +59,8 @@ void draw_frame() {
 static void zwlr_layer_surface_configure(
     void *data, struct zwlr_layer_surface_v1 *zwlr_layer_surface_v1,
     uint32_t serial, uint32_t w, uint32_t h) {
-  // width = w;
-  // height = h;
+  width = w;
+  height = h;
   zwlr_layer_surface_v1_ack_configure(zwlr_layer_surface_v1, serial);
 
   draw_frame();
@@ -140,22 +96,46 @@ int main() {
   wl_display_roundtrip(display);
   // egl stuff
   egl_display = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, display, 0);
+  if (egl_display == EGL_NO_DISPLAY) {
+    printf("No display error");
+  }
   eglInitialize(egl_display, 0, 0);
   eglBindAPI(EGL_OPENGL_ES_API);
-  EGLint arribs[] = {EGL_SURFACE_TYPE,    EGL_WINDOW_BIT,
-                     EGL_RENDERABLE_TYPE, EGL_OPENGL_ES_BIT,
-                     EGL_RED_SIZE,        8,
-                     EGL_GREEN_SIZE,      8,
-                     EGL_BLUE_SIZE,       8,
-                     EGL_ALPHA_SIZE,      8};
+  EGLint arribs[] = {EGL_SURFACE_TYPE,
+                     EGL_WINDOW_BIT,
+                     EGL_RENDERABLE_TYPE,
+                     EGL_OPENGL_ES_BIT,
+                     EGL_RED_SIZE,
+                     8,
+                     EGL_GREEN_SIZE,
+                     8,
+                     EGL_BLUE_SIZE,
+                     8,
+                     EGL_ALPHA_SIZE,
+                     8,
+                     EGL_NONE};
   eglChooseConfig(egl_display, arribs, &egl_config, 1, &new_conf);
+  if (new_conf == 0) {
+    printf("No config.");
+  }
   EGLint ctx_attri[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+  struct wl_egl_window *egl_window = wl_egl_window_create(sur, width, height);
+  if (egl_window == 0) {
+    printf("No window");
+  }
   egl_context =
       eglCreateContext(egl_display, egl_config, EGL_NO_CONTEXT, ctx_attri);
-  egl_surface = eglCreatePlatformWindowSurface(egl_display, egl_config, sur, 0);
+  if (egl_context == EGL_NO_CONTEXT) {
+    printf("No context.");
+  }
+  egl_surface =
+      eglCreatePlatformWindowSurface(egl_display, egl_config, egl_window, 0);
+  if (egl_surface == EGL_NO_SURFACE) {
+    printf("No surface.");
+  }
   draw_frame();
-  while (wl_display_dispatch(display)) {
-    /* This space deliberately left blank */
+   while (wl_display_dispatch(display)) {
+  /* This space deliberately left blank */
   }
   return 0;
 }
